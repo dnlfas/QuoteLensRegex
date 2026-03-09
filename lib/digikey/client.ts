@@ -1,0 +1,241 @@
+const TOKEN_URL = "https://api.digikey.com/v1/oauth2/token";
+const SEARCH_URL = "https://api.digikey.com/products/v4/search/keyword";
+const DETAILS_BASE = "https://api.digikey.com/products/v4/search";
+
+export interface DigiKeyResult {
+  mpn: string;
+  manufacturer?: string;
+  unitPrice?: number;
+  bestPriceAtQty?: number;
+  quantityAvailable?: number;
+  productUrl?: string;
+  datasheetUrl?: string;
+  digiKeyPartNumber?: string;
+  weightKg?: number;
+}
+
+type DKPricingBreak = {
+  BreakQuantity?: number | null;
+  UnitPrice?: number | null;
+};
+
+type DKParameter = {
+  ParameterText?: string | null;
+  ValueText?: string | null;
+};
+
+type DKProductVariation = {
+  DigiKeyProductNumber?: string | null;
+  StandardPricing?: DKPricingBreak[] | null;
+};
+
+// DK v4 keyword search response uses these field names
+type DKProduct = {
+  ManufacturerProductNumber?: string | null;
+  /** Legacy alias — present in some endpoints */
+  ManufacturerPartNumber?: string | null;
+  Manufacturer?: { Name?: string | null } | null;
+  UnitPrice?: number | null;
+  QuantityAvailable?: number | null;
+  ProductUrl?: string | null;
+  DatasheetUrl?: string | null;
+  /** Legacy alias — present in some endpoints */
+  PrimaryDatasheet?: string | null;
+  ProductVariations?: DKProductVariation[] | null;
+  StandardPricing?: DKPricingBreak[] | null;
+  Parameters?: DKParameter[] | null;
+};
+
+/** Parse weight from DK Parameters array. Returns kg, or undefined if not found. */
+function parseDKWeightKg(params: DKParameter[]): number | undefined {
+  const p = params.find((p) =>
+    p.ParameterText?.toLowerCase().includes("weight")
+  );
+  if (!p?.ValueText) return undefined;
+  const raw = p.ValueText.trim().toLowerCase();
+  const num = parseFloat(raw);
+  if (isNaN(num) || num <= 0) return undefined;
+  if (raw.includes("kg")) return num;
+  if (raw.includes("oz")) return num * 0.0283495;
+  if (raw.includes("lb")) return num * 0.453592;
+  if (raw.includes("mg")) return num / 1_000_000;
+  // assume grams
+  return num / 1000;
+}
+
+// Token cache (lives for the process lifetime — fine for serverless cold starts)
+let cachedToken: { token: string; expiresAt: number } | null = null;
+
+/** Retry a fetch up to `maxAttempts` times on 5xx / network errors with exponential backoff */
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  maxAttempts = 3
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1))); // 500 ms, 1 s
+    }
+    try {
+      const resp = await fetch(url, init);
+      if (resp.status < 500) return resp; // success or 4xx — don't retry
+      lastErr = new Error(`HTTP ${resp.status}`);
+    } catch (err) {
+      lastErr = err; // network error — retry
+    }
+  }
+  throw lastErr;
+}
+
+async function getToken(clientId: string, clientSecret: string): Promise<string> {
+  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
+    return cachedToken.token;
+  }
+
+  const resp = await fetchWithRetry(TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: clientId,
+      client_secret: clientSecret,
+    }),
+  });
+
+  if (!resp.ok) {
+    const body = await resp.text();
+    throw new Error(`Digi-Key OAuth error: ${resp.status} ${body}`);
+  }
+
+  const json = await resp.json();
+  cachedToken = {
+    token: json.access_token,
+    expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
+  };
+  return cachedToken.token;
+}
+
+function bestPriceBreak(pricing: DKPricingBreak[], qty: number): number | undefined {
+  const applicable = pricing.filter(
+    (p) => p.BreakQuantity != null && p.UnitPrice != null && p.BreakQuantity <= qty
+  );
+  if (applicable.length === 0) return undefined;
+  applicable.sort((a, b) => (b.BreakQuantity ?? 0) - (a.BreakQuantity ?? 0));
+  return applicable[0].UnitPrice ?? undefined;
+}
+
+/**
+ * Fetch full product details for a known DigiKey part number.
+ * Returns the datasheet URL (PrimaryDatasheet or first media PDF), or undefined.
+ */
+export async function fetchDigiKeyDatasheetUrl(
+  digiKeyPartNumber: string,
+  clientId: string,
+  clientSecret: string
+): Promise<string | undefined> {
+  const token = await getToken(clientId, clientSecret);
+  const url = `${DETAILS_BASE}/${encodeURIComponent(digiKeyPartNumber)}/productdetails`;
+
+  const resp = await fetchWithRetry(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-DIGIKEY-Client-Id": clientId,
+      "X-DIGIKEY-Locale-Site": "US",
+      "X-DIGIKEY-Locale-Language": "en",
+      "X-DIGIKEY-Locale-Currency": "USD",
+    },
+  });
+
+  if (!resp.ok) {
+    const body = await resp.text();
+    throw new Error(`Digi-Key product details error: ${resp.status} ${body}`);
+  }
+
+  const json = await resp.json();
+  const product = json?.Product ?? json;
+
+  // Primary datasheet field
+  if (product?.PrimaryDatasheet) return product.PrimaryDatasheet as string;
+
+  // Media links — look for a PDF
+  const media: Array<{ MediaType?: string; Url?: string }> = product?.MediaLinks ?? [];
+  const pdf = media.find(
+    (m) => m.MediaType?.toLowerCase().includes("datasheet") && m.Url
+  );
+  if (pdf?.Url) return pdf.Url;
+
+  return undefined;
+}
+
+export async function fetchDigiKeyPart(
+  mpn: string,
+  clientId: string,
+  clientSecret: string,
+  qty = 1
+): Promise<DigiKeyResult | null> {
+  const token = await getToken(clientId, clientSecret);
+
+  const resp = await fetchWithRetry(SEARCH_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-DIGIKEY-Client-Id": clientId,
+      "X-DIGIKEY-Locale-Site": "US",
+      "X-DIGIKEY-Locale-Language": "en",
+      "X-DIGIKEY-Locale-Currency": "USD",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      Keywords: mpn,
+      Limit: 10,
+      Filters: { MarketplaceFilter: "ExcludeMarketplace" },
+    }),
+  });
+
+  if (!resp.ok) {
+    const body = await resp.text();
+    throw new Error(`Digi-Key search error: ${resp.status} ${body}`);
+  }
+
+  const json = await resp.json();
+  const products: DKProduct[] = json?.Products ?? [];
+  if (products.length === 0) return null;
+
+  // Prefer exact MPN match, fall back to first result
+  const mpnUpper = mpn.toUpperCase();
+  const product =
+    products.find(
+      (p) =>
+        (p.ManufacturerProductNumber ?? p.ManufacturerPartNumber ?? "").toUpperCase() === mpnUpper
+    ) ?? products[0];
+
+  // DK v4 keyword search nests pricing + DK part number inside ProductVariations
+  const variation = product.ProductVariations?.[0];
+  const pricing: DKPricingBreak[] =
+    variation?.StandardPricing ?? product.StandardPricing ?? [];
+  const dkPartNumber =
+    variation?.DigiKeyProductNumber ?? undefined;
+
+  const weightKg = parseDKWeightKg(product.Parameters ?? []);
+  const datasheetUrl =
+    product.DatasheetUrl ?? product.PrimaryDatasheet ?? undefined;
+
+  console.log(`[digikey] ${mpn}: dkPN=${dkPartNumber ?? "null"} datasheet=${datasheetUrl ?? "null"}`);
+
+  return {
+    mpn: product.ManufacturerProductNumber ?? product.ManufacturerPartNumber ?? mpn,
+    manufacturer: product.Manufacturer?.Name ?? undefined,
+    unitPrice:
+      pricing.find((p) => p.BreakQuantity === 1)?.UnitPrice ??
+      product.UnitPrice ??
+      undefined,
+    bestPriceAtQty: bestPriceBreak(pricing, qty),
+    quantityAvailable: product.QuantityAvailable ?? undefined,
+    productUrl: product.ProductUrl ?? undefined,
+    datasheetUrl,
+    digiKeyPartNumber: dkPartNumber,
+    weightKg,
+  };
+}
