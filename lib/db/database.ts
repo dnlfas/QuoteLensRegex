@@ -49,10 +49,17 @@ export const db = new QuoteLensDB();
 
 // ─── Query Helpers ────────────────────────────────────────────────────────────
 
-/** Get all quotes for a given part, sorted by landedCost asc (zero-price quotes excluded) */
+/** Get all quotes for a given part, sorted by landedCost asc (zero-price and duplicate-price quotes excluded) */
 export async function getQuotesByPart(partId: number): Promise<Quote[]> {
   const all = await db.quotes.where("partId").equals(partId).sortBy("landedCost");
-  return all.filter((q) => q.unitPriceUsd > 0);
+  const seen = new Set<string>();
+  return all.filter((q) => {
+    if (q.unitPriceUsd <= 0) return false;
+    const key = `${q.supplierName}::${q.unitPriceUsd}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Best 3 quotes from 3 UNIQUE suppliers (diversity rule) */

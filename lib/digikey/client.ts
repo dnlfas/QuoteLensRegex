@@ -122,7 +122,8 @@ function bestPriceBreak(pricing: DKPricingBreak[], qty: number): number | undefi
   );
   if (applicable.length === 0) return undefined;
   applicable.sort((a, b) => (b.BreakQuantity ?? 0) - (a.BreakQuantity ?? 0));
-  return applicable[0].UnitPrice ?? undefined;
+  const price = applicable[0].UnitPrice;
+  return price != null && price > 0 ? price : undefined;
 }
 
 /**
@@ -227,10 +228,10 @@ export async function fetchDigiKeyPart(
   return {
     mpn: product.ManufacturerProductNumber ?? product.ManufacturerPartNumber ?? mpn,
     manufacturer: product.Manufacturer?.Name ?? undefined,
-    unitPrice:
-      pricing.find((p) => p.BreakQuantity === 1)?.UnitPrice ??
-      product.UnitPrice ??
-      undefined,
+    unitPrice: (() => {
+      const p = pricing.find((p) => p.BreakQuantity === 1)?.UnitPrice ?? product.UnitPrice;
+      return p != null && p > 0 ? p : undefined;
+    })(),
     bestPriceAtQty: bestPriceBreak(pricing, qty),
     quantityAvailable: product.QuantityAvailable ?? undefined,
     productUrl: product.ProductUrl ?? undefined,

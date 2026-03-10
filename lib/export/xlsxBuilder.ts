@@ -62,11 +62,15 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
     )
   ).sort();
 
-  const hasDK = true; // always show Digi-Key column
-  const hasMS = true; // always show Mouser column
+  const hasDK = Object.values(data.digiKeyPrices).some((p) => p != null);
+  const hasMS = Object.values(data.mouserPrices).some((p) => p != null);
 
-  // Sentinel columns first, then regular suppliers
-  const allSuppliers: string[] = [DK_COL, MS_COL, ...regularSuppliers];
+  // Sentinel columns first (only if they have data), then regular suppliers
+  const allSuppliers: string[] = [
+    ...(hasDK ? [DK_COL] : []),
+    ...(hasMS ? [MS_COL] : []),
+    ...regularSuppliers,
+  ];
 
   const totalCols = STATIC_COLS + allSuppliers.length * COLS_PER_SUPPLIER;
 
@@ -116,7 +120,7 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
     const palette =
       supplier === DK_COL ? DK_PALETTE :
       supplier === MS_COL ? MS_PALETTE :
-      SUPPLIER_PALETTE[(si - (hasDK ? 1 : 0) - (hasMS ? 1 : 0)) % SUPPLIER_PALETTE.length];
+      SUPPLIER_PALETTE[(si - (hasDK ? 1 : 0) - (hasMS ? 1 : 0) + 1) % SUPPLIER_PALETTE.length];
     const startCol = STATIC_COLS + 1 + si * COLS_PER_SUPPLIER;
     const cell = ws.getCell(1, startCol);
     cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
@@ -145,7 +149,7 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
       const palette =
         supplier === DK_COL ? DK_PALETTE :
         supplier === MS_COL ? MS_PALETTE :
-        SUPPLIER_PALETTE[(si - (hasDK ? 1 : 0) - (hasMS ? 1 : 0)) % SUPPLIER_PALETTE.length];
+        SUPPLIER_PALETTE[(si - (hasDK ? 1 : 0) - (hasMS ? 1 : 0) + 1) % SUPPLIER_PALETTE.length];
       cell.font = { bold: true, size: 9, color: { argb: palette.header } };
       cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: palette.subHeader } };
       cell.alignment = { vertical: "middle", horizontal: "center" };
@@ -173,11 +177,38 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
       if (!bySupplier[q.supplierName]) bySupplier[q.supplierName] = [];
       bySupplier[q.supplierName].push(q);
     }
+    // Remove duplicate rows per supplier where unit price is identical
+    for (const supplier of Object.keys(bySupplier)) {
+      const seen = new Set<number>();
+      bySupplier[supplier] = bySupplier[supplier].filter((q) => {
+        const key = q.unitPrice ?? -1;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
 
     const maxSubRows = Math.max(
       1,
       ...Object.values(bySupplier).map((qs) => qs.length)
     );
+
+    // Find which supplier(s) have the best (lowest) price for this part
+    const pricesPerSupplier: Array<{ supplier: string; price: number }> = [];
+    for (const supplier of allSuppliers) {
+      if (supplier === DK_COL) {
+        const mp = data.digiKeyPrices?.[part.mpn.toUpperCase()];
+        if (mp?.unitPrice) pricesPerSupplier.push({ supplier, price: mp.unitPrice });
+      } else if (supplier === MS_COL) {
+        const mp = data.mouserPrices?.[part.mpn.toUpperCase()];
+        if (mp?.unitPrice) pricesPerSupplier.push({ supplier, price: mp.unitPrice });
+      } else {
+        const q = (bySupplier[supplier] ?? [])[0];
+        if (q && q.unitPriceUsd > 0) pricesPerSupplier.push({ supplier, price: q.unitPriceUsd });
+      }
+    }
+    const minPrice = pricesPerSupplier.length > 0 ? Math.min(...pricesPerSupplier.map((p) => p.price)) : null;
+    const bestSuppliers = new Set(pricesPerSupplier.filter((p) => p.price === minPrice).map((p) => p.supplier));
 
     const partStartRow = currentRow;
 
@@ -235,6 +266,15 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
             pattern: "solid",
             fgColor: { argb: isEven ? "FFF0F4F8" : "FFFFFFFF" },
           };
+        } else {
+          const si = Math.floor((colNum - STATIC_COLS - 1) / COLS_PER_SUPPLIER);
+          const supplier = allSuppliers[si];
+          const palette =
+            supplier === DK_COL ? DK_PALETTE :
+            supplier === MS_COL ? MS_PALETTE :
+            SUPPLIER_PALETTE[(si - (hasDK ? 1 : 0) - (hasMS ? 1 : 0) + 1) % SUPPLIER_PALETTE.length];
+          const tint = bestSuppliers.has(supplier) ? palette.subHeader : "FFFFFFFF";
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: tint } };
         }
         if (typeof cell.value === "number" && colNum > STATIC_COLS) {
           cell.numFmt = '"$"#,##0.0000';
