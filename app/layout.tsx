@@ -6,8 +6,8 @@ import "./globals.css";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "QuoteLens — Procurement Intelligence Hub",
-  description: "AI-powered supplier quote comparison with landed cost analysis",
+  title: "QuoteLensRegex — Procurement Hub (No API Keys)",
+  description: "Regex-powered supplier quote comparison with landed cost analysis — no API keys required",
 };
 
 export default function RootLayout({
