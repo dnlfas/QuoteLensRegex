@@ -16,6 +16,8 @@ const SUFFIX_PATTERNS: RegExp[] = [
   /[-_/]?CT$/i,
   /[-_/]?H$/i,
   /[-_/]?R$/i,
+  // IC package suffixes: D=DIP, N=PDIP, P=PDIP, F=ceramic, W=wide, S=SOP
+  /(?<=\d)[DNPFWS]$/i,
 ];
 
 export function normalizeMpn(mpn: string): string {
