@@ -86,12 +86,13 @@ export async function fetchMouserPart(
   const parts: MouserPart[] = json?.SearchResults?.Parts ?? [];
   if (parts.length === 0) return null;
 
-  // Prefer exact MPN match, fall back to first result
+  // Exact MPN match only
   const mpnUpper = mpn.toUpperCase();
   const part =
-    parts.find(
-      (p) => (p.ManufacturerPartNumber ?? "").toUpperCase() === mpnUpper
-    ) ?? parts[0];
+    parts.find((p) => (p.ManufacturerPartNumber ?? "").toUpperCase() === mpnUpper) ??
+    null;
+
+  if (!part) return null;
 
   const breaks = part.PriceBreaks ?? [];
   const unitPrice = parseMouserPrice(breaks.find((b) => b.Quantity === 1)?.Price);

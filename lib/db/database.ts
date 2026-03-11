@@ -41,6 +41,10 @@ export class QuoteLensDB extends Dexie {
       // Clear old records — they lack reliable source tagging
       await tx.table("marketPrices").clear();
     });
+    // v7: clear stale market prices cached via prefix-match (now using exact-match only)
+    this.version(7).stores({}).upgrade(async (tx) => {
+      await tx.table("marketPrices").clear();
+    });
   }
 }
 
@@ -121,6 +125,11 @@ export async function upsertMarketPrice(mpn: string, unitPrice: number, source: 
 /** Get a persisted market price for an MPN+source pair */
 export async function getPersistedMarketPrice(mpn: string, source: string) {
   return db.marketPrices.where("[mpn+source]").equals([mpn.toUpperCase(), source]).first();
+}
+
+/** Delete any persisted market price for an MPN+source pair (e.g. when API returns not-found) */
+export async function deleteMarketPrice(mpn: string, source: string): Promise<void> {
+  await db.marketPrices.where("[mpn+source]").equals([mpn.toUpperCase(), source]).delete();
 }
 
 // ─── Project Helpers ──────────────────────────────────────────────────────────

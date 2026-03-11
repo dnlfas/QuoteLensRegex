@@ -80,17 +80,6 @@ export function PartRow({ part, filters, nexarEnabled }: PartRowProps) {
                   : `${part.weightKg.toFixed(2)} kg`}
               </span>
             )}
-            {part.datasheetUrl && (
-              <a
-                href={part.datasheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="text-xs text-blue-500 hover:underline"
-              >
-                Datasheet
-              </a>
-            )}
           </div>
         </td>
 
@@ -121,7 +110,7 @@ export function PartRow({ part, filters, nexarEnabled }: PartRowProps) {
           className="px-2 py-2 align-top w-44"
           onClick={(e) => e.stopPropagation()}
         >
-          <MarketIntelCell mpn={part.mpn} qty={part.qty} enabled={nexarEnabled} />
+          <MarketIntelCell mpn={part.mpn} qty={part.qty} enabled={nexarEnabled} mfg={part.mfg} />
         </td>
 
         {/* Suggested Selling Price */}
@@ -135,6 +124,7 @@ export function PartRow({ part, filters, nexarEnabled }: PartRowProps) {
             allQuotes={allQuotes}
             weightKg={part.weightKg}
             enabled={nexarEnabled}
+            mfg={part.mfg}
           />
         </td>
 

@@ -12,15 +12,16 @@ interface MarketIntelCellProps {
   mpn: string;
   qty: number;
   enabled: boolean;
+  mfg?: string;
 }
 
-export function MarketIntelCell({ mpn, qty, enabled }: MarketIntelCellProps) {
+export function MarketIntelCell({ mpn, qty, enabled, mfg }: MarketIntelCellProps) {
   const t = useT();
   const [clicked, setClicked] = useState(false);
   const active = enabled || clicked;
 
   const { data: tpData, loading: tpLoading, error: tpError } = useNexar(active ? mpn : undefined, qty);
-  const { data: dkData, loading: dkLoading, error: dkError } = useDigiKey(active ? mpn : undefined, qty);
+  const { data: dkData, loading: dkLoading, error: dkError } = useDigiKey(active ? mpn : undefined, qty, mfg);
   const { data: msData, loading: msLoading, error: msError } = useMouser(active ? mpn : undefined, qty);
 
   if (!active) {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchDigiKeyPart } from "@/lib/digikey/client";
 
 export async function POST(req: NextRequest) {
-  const { mpn, qty } = await req.json();
+  const { mpn, qty, mfg } = await req.json();
 
   if (!mpn || typeof mpn !== "string") {
     return NextResponse.json({ error: "MPN required" }, { status: 400 });
@@ -23,7 +23,8 @@ export async function POST(req: NextRequest) {
       mpn,
       clientId,
       clientSecret,
-      typeof qty === "number" ? qty : 1
+      typeof qty === "number" ? qty : 1,
+      typeof mfg === "string" ? mfg : undefined
     );
     if (!data) {
       return NextResponse.json({ notFound: true });

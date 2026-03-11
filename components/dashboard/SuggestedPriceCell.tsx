@@ -11,6 +11,7 @@ interface SuggestedPriceCellProps {
   allQuotes: Quote[];
   weightKg?: number;
   enabled: boolean; // mirrors nexarEnabled — reuses the cached DK fetch
+  mfg?: string;
 }
 
 function fmt(n: number, dp = 4) {
@@ -136,12 +137,13 @@ export function SuggestedPriceCell({
   allQuotes,
   weightKg,
   enabled,
+  mfg,
 }: SuggestedPriceCellProps) {
   const [open, setOpen] = useState(false);
 
   // useDigiKey has a module-level cache; this call won't duplicate the API
-  // request already made by MarketIntelCell for the same mpn+qty.
-  const { data: dkData } = useDigiKey(enabled ? mpn : undefined, qty);
+  // request already made by MarketIntelCell for the same mpn+qty+mfg.
+  const { data: dkData } = useDigiKey(enabled ? mpn : undefined, qty, mfg);
 
   const unitPrices = allQuotes.map((q) => q.unitPriceUsd).filter((p) => p > 0);
 

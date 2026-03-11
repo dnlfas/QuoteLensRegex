@@ -36,7 +36,7 @@ const SUB_HEADERS = [
   "Lead Time",
   "Comments",
 ];
-const STATIC_COLS = 3; // MPN, MFG, Required Qty
+const STATIC_COLS = 4; // MPN, MFG, Required Qty, Ordering from
 const COLS_PER_SUPPLIER = SUB_HEADERS.length;
 
 /**
@@ -78,6 +78,7 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
   ws.getColumn(1).width = 22; // MPN
   ws.getColumn(2).width = 20; // MFG
   ws.getColumn(3).width = 12; // Req Qty
+  ws.getColumn(4).width = 20; // Ordering from
   allSuppliers.forEach((_, si) => {
     [14, 12, 12, 14, 32].forEach((w, wi) => {
       ws.getColumn(STATIC_COLS + 1 + si * COLS_PER_SUPPLIER + wi).width = w;
@@ -85,7 +86,7 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
   });
 
   // ── Row 1: static headers + merged supplier names ──────────────────────────
-  const headerValues: (string | null)[] = ["MPN", "MFG", "Required Qty"];
+  const headerValues: (string | null)[] = ["MPN", "MFG", "Required Qty", "Ordering from"];
   allSuppliers.forEach((s) => {
     headerValues.push(s);
     for (let i = 1; i < COLS_PER_SUPPLIER; i++) headerValues.push(null);
@@ -135,14 +136,15 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
   });
 
   // ── Row 2: sub-headers ─────────────────────────────────────────────────────
-  const subHeaderValues: (string | null)[] = [null, null, null];
+  const subHeaderValues: (string | null)[] = [null, null, null, null];
   allSuppliers.forEach(() => {
     SUB_HEADERS.forEach((h) => subHeaderValues.push(h));
   });
 
   const subHeaderRow = ws.addRow(subHeaderValues);
   subHeaderRow.height = 18;
-  subHeaderRow.eachCell((cell, colNum) => {
+  subHeaderRow.eachCell({ includeEmpty: true }, (cell, colNum) => {
+    if (colNum > totalCols) return;
     if (colNum > STATIC_COLS) {
       const si = Math.floor((colNum - STATIC_COLS - 1) / COLS_PER_SUPPLIER);
       const supplier = allSuppliers[si];
@@ -154,9 +156,17 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
       cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: palette.subHeader } };
       cell.alignment = { vertical: "middle", horizontal: "center" };
       cell.border = {
+        top: { style: "thin", color: { argb: "FFCCCCCC" } },
         bottom: { style: "medium", color: { argb: palette.header } },
         left: { style: "thin", color: { argb: "FFCCCCCC" } },
         right: { style: "thin", color: { argb: "FFCCCCCC" } },
+      };
+    } else {
+      // Static cols in sub-header row — add bottom border to close the merged header cell visually
+      cell.border = {
+        bottom: { style: "medium", color: { argb: "FF7FB3D3" } },
+        left: { style: "thin", color: { argb: "FF7FB3D3" } },
+        right: { style: "thin", color: { argb: "FF7FB3D3" } },
       };
     }
   });
@@ -216,9 +226,12 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
       const rowValues: (string | number | null)[] = [];
 
       if (subRow === 0) {
-        rowValues.push(part.mpn, part.mfg, part.qty);
+        const orderingFrom = minPrice != null && bestSuppliers.size > 0
+          ? [...bestSuppliers].map(s => `${s} ($${minPrice.toFixed(4)})`).join(", ")
+          : "";
+        rowValues.push(part.mpn, part.mfg, part.qty, orderingFrom);
       } else {
-        rowValues.push(null, null, null);
+        rowValues.push(null, null, null, null);
       }
 
       for (const supplier of allSuppliers) {
@@ -257,8 +270,15 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
       dataRow.height = 16;
 
       const isEven = (currentRow - 3) % 2 === 0;
-      dataRow.eachCell((cell, colNum) => {
-        cell.alignment = { vertical: "middle" };
+      const thinBorder: Partial<ExcelJS.Border> = { style: "thin", color: { argb: "FFBBBBBB" } };
+      dataRow.eachCell({ includeEmpty: true }, (cell, colNum) => {
+        if (colNum > totalCols) return;
+        // Alignment: MPN (col 1) left-aligned, everything else centered
+        if (colNum === 1) {
+          cell.alignment = { vertical: "middle", horizontal: "left" };
+        } else {
+          cell.alignment = { vertical: "middle", horizontal: "center" };
+        }
         if (colNum <= STATIC_COLS) {
           if (colNum === 1) cell.font = { bold: true, color: { argb: "FF1E3A5F" } };
           cell.fill = {
@@ -281,10 +301,10 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
           cell.alignment = { horizontal: "right", vertical: "middle" };
         }
         cell.border = {
-          top: { style: "hair", color: { argb: "FFDDDDDD" } },
-          bottom: { style: "hair", color: { argb: "FFDDDDDD" } },
-          left: { style: "hair", color: { argb: "FFDDDDDD" } },
-          right: { style: "hair", color: { argb: "FFDDDDDD" } },
+          top: thinBorder,
+          bottom: thinBorder,
+          left: thinBorder,
+          right: thinBorder,
         };
       });
 

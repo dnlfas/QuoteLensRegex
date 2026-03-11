@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import ExcelJS from "exceljs";
 import { Button } from "@/components/ui/Button";
-import { bulkImportParts } from "@/hooks/useRequiredParts";
+import { bulkImportParts, upsertParts } from "@/hooks/useRequiredParts";
 import { useToast } from "@/components/ui/Toast";
 import { useT } from "@/hooks/useT";
 import type { RequiredPart } from "@/types";
@@ -25,6 +25,7 @@ export function MasterImport({ onDone }: { onDone?: () => void }) {
   const t = useT();
   const fileRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<"upload" | "paste">("upload");
+  const [updateMode, setUpdateMode] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [preview, setPreview] = useState<ParsedPart[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -153,8 +154,13 @@ export function MasterImport({ onDone }: { onDone?: () => void }) {
     if (!preview) return;
     setSaving(true);
     try {
-      await bulkImportParts(preview);
-      toast(t.masterImport.importSuccess(preview.length), "success");
+      if (updateMode) {
+        const { updated, added } = await upsertParts(preview);
+        toast(`Updated ${updated}, added ${added} part${added !== 1 ? "s" : ""}`, "success");
+      } else {
+        await bulkImportParts(preview);
+        toast(t.masterImport.importSuccess(preview.length), "success");
+      }
       setPreview(null);
       setPasteText("");
       onDone?.();
@@ -170,6 +176,31 @@ export function MasterImport({ onDone }: { onDone?: () => void }) {
       <p className="text-sm text-gray-600">
         {t.masterImport.autoDetect}
       </p>
+
+      {/* Mode toggle */}
+      <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg border text-sm">
+        <button
+          onClick={() => setUpdateMode(false)}
+          className={`px-3 py-1.5 rounded font-medium transition-colors ${
+            !updateMode ? "bg-blue-600 text-white" : "text-gray-500 hover:text-gray-700"
+          }`}
+        >
+          Add new parts
+        </button>
+        <button
+          onClick={() => setUpdateMode(true)}
+          className={`px-3 py-1.5 rounded font-medium transition-colors ${
+            updateMode ? "bg-blue-600 text-white" : "text-gray-500 hover:text-gray-700"
+          }`}
+        >
+          Update existing
+        </button>
+        <span className="text-xs text-gray-400 ml-1">
+          {updateMode
+            ? "Matches by MPN — updates qty, mfg, description; adds new ones"
+            : "Appends all rows as new parts"}
+        </span>
+      </div>
 
       {/* Tab switcher */}
       <div className="flex border-b text-sm">

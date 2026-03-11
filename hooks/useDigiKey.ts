@@ -2,13 +2,19 @@
 
 import { useState, useEffect, useRef } from "react";
 import type { DigiKeyPartData } from "@/types";
-import { upsertMarketPrice } from "@/lib/db/database";
+import { upsertMarketPrice, deleteMarketPrice } from "@/lib/db/database";
 
 const digiKeyCache = new Map<string, DigiKeyPartData>();
 
 /** Read a cached Digi-Key result — tries the part's own qty first, then qty=1 fallback */
-export function getCachedDigiKeyData(mpn: string, qty: number): DigiKeyPartData | undefined {
-  return digiKeyCache.get(`${mpn}:${qty}`) ?? digiKeyCache.get(`${mpn}:1`);
+export function getCachedDigiKeyData(mpn: string, qty: number, mfg?: string): DigiKeyPartData | undefined {
+  const suffix = mfg ?? "";
+  return (
+    digiKeyCache.get(`${mpn}:${qty}:${suffix}`) ??
+    digiKeyCache.get(`${mpn}:1:${suffix}`) ??
+    digiKeyCache.get(`${mpn}:${qty}:`) ??
+    digiKeyCache.get(`${mpn}:1:`)
+  );
 }
 
 // ── Concurrency limiter ──────────────────────────────────────────────────────
@@ -36,7 +42,7 @@ function releaseSlot(): void {
 }
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function useDigiKey(mpn: string | undefined, qty = 1) {
+export function useDigiKey(mpn: string | undefined, qty = 1, mfg?: string) {
   const [data, setData] = useState<DigiKeyPartData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +51,7 @@ export function useDigiKey(mpn: string | undefined, qty = 1) {
   useEffect(() => {
     if (!mpn) return;
 
-    const cacheKey = `${mpn}:${qty}`;
+    const cacheKey = `${mpn}:${qty}:${mfg ?? ""}`;
     const cached = digiKeyCache.get(cacheKey);
     if (cached) {
       setData(cached);
@@ -65,13 +71,16 @@ export function useDigiKey(mpn: string | undefined, qty = 1) {
       fetch("/api/digikey", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mpn, qty }),
+        body: JSON.stringify({ mpn, qty, mfg }),
         signal: controller.signal,
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const json = await res.json();
-          if (json?.notFound) return null;
+          if (json?.notFound) {
+            deleteMarketPrice(mpn, "Digi-Key").catch(() => {});
+            return null;
+          }
           const result: DigiKeyPartData = {
             mpn,
             manufacturer: json.manufacturer,
@@ -101,7 +110,7 @@ export function useDigiKey(mpn: string | undefined, qty = 1) {
     });
 
     return () => controller.abort();
-  }, [mpn, qty]);
+  }, [mpn, qty, mfg]);
 
   return { data, loading, error };
 }

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import type { MouserPartData } from "@/types";
-import { upsertMarketPrice } from "@/lib/db/database";
+import { upsertMarketPrice, deleteMarketPrice } from "@/lib/db/database";
 
 const mouserCache = new Map<string, MouserPartData>();
 
@@ -43,7 +43,10 @@ export function useMouser(mpn: string | undefined, qty = 1) {
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
-        if (json?.notFound) return null;
+        if (json?.notFound) {
+          deleteMarketPrice(mpn, "Mouser").catch(() => {});
+          return null;
+        }
         const result: MouserPartData = {
           mpn,
           manufacturer: json.manufacturer,

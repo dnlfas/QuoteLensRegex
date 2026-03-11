@@ -51,7 +51,7 @@ export function useExport() {
   async function exportAll() {
     setExporting(true);
     try {
-      const parts = await db.requiredParts.orderBy("mpn").toArray();
+      const parts = await db.requiredParts.orderBy("id").toArray();
       const quotesByPartId: Record<number, Awaited<ReturnType<typeof db.quotes.toArray>>[0][]> = {};
 
       for (const part of parts) {
@@ -81,7 +81,7 @@ export function useExport() {
       const parts = await db.requiredParts
         .where("id")
         .anyOf(partIds)
-        .sortBy("mpn");
+        .sortBy("id");
       const quotesByPartId: Record<number, Awaited<ReturnType<typeof db.quotes.toArray>>[0][]> = {};
 
       for (const part of parts) {

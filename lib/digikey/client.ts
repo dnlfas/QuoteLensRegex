@@ -1,5 +1,6 @@
 const TOKEN_URL = "https://api.digikey.com/v1/oauth2/token";
 const SEARCH_URL = "https://api.digikey.com/products/v4/search/keyword";
+const MPN_SEARCH_URL = "https://api.digikey.com/products/v4/search/manufacturerproductnumber";
 const DETAILS_BASE = "https://api.digikey.com/products/v4/search";
 
 export interface DigiKeyResult {
@@ -174,43 +175,106 @@ export async function fetchDigiKeyPart(
   mpn: string,
   clientId: string,
   clientSecret: string,
-  qty = 1
+  qty = 1,
+  mfg?: string
 ): Promise<DigiKeyResult | null> {
   const token = await getToken(clientId, clientSecret);
+  const dkHeaders = {
+    Authorization: `Bearer ${token}`,
+    "X-DIGIKEY-Client-Id": clientId,
+    "X-DIGIKEY-Locale-Site": "US",
+    "X-DIGIKEY-Locale-Language": "en",
+    "X-DIGIKEY-Locale-Currency": "USD",
+    "Content-Type": "application/json",
+  };
 
-  const resp = await fetchWithRetry(SEARCH_URL, {
+  const mpnUpper = mpn.toUpperCase();
+  const mfgUpper = mfg?.trim().toUpperCase();
+  const mfgMatches = (p: DKProduct) =>
+    !mfgUpper ||
+    (p.Manufacturer?.Name ?? "").toUpperCase().includes(mfgUpper) ||
+    mfgUpper.includes((p.Manufacturer?.Name ?? "").toUpperCase().replace(/\s+/g, ""));
+  const getMpn = (p: DKProduct) =>
+    (p.ManufacturerProductNumber ?? p.ManufacturerPartNumber ?? "").toUpperCase();
+
+  function selectBest(products: DKProduct[]): DKProduct | null {
+    // Helper: DK part number from first variation (e.g. "P0024-ND")
+    const getDkPn = (p: DKProduct) =>
+      (p.ProductVariations?.[0]?.DigiKeyProductNumber ?? "").toUpperCase();
+
+    const result =
+      // 1. Exact MPN + matching manufacturer
+      products.find((p) => getMpn(p) === mpnUpper && mfgMatches(p)) ??
+      // 2. Exact MPN any manufacturer
+      products.find((p) => getMpn(p) === mpnUpper) ??
+      // 3. DK part number is exactly MPN or MPN + "-ND" suffix (e.g. P0024-ND for P0024)
+      products.find((p) => {
+        const dkpn = getDkPn(p);
+        return dkpn === mpnUpper || dkpn === `${mpnUpper}-ND` || dkpn.startsWith(`${mpnUpper}-`);
+      }) ??
+      null;
+
+    if (!result) {
+      console.log(`[digikey] selectBest(${mpn}): no match. candidates=`, products.map(p => `${getMpn(p)}|${getDkPn(p)}`));
+    }
+    return result;
+  }
+
+  // Step 1: keyword search (broad, returns up to 25 results)
+  const kwResp = await fetchWithRetry(SEARCH_URL, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "X-DIGIKEY-Client-Id": clientId,
-      "X-DIGIKEY-Locale-Site": "US",
-      "X-DIGIKEY-Locale-Language": "en",
-      "X-DIGIKEY-Locale-Currency": "USD",
-      "Content-Type": "application/json",
-    },
+    headers: dkHeaders,
     body: JSON.stringify({
       Keywords: mpn,
-      Limit: 10,
+      Limit: 25,
       Filters: { MarketplaceFilter: "ExcludeMarketplace" },
     }),
   });
+  if (!kwResp.ok) {
+    const body = await kwResp.text();
+    throw new Error(`Digi-Key search error: ${kwResp.status} ${body}`);
+  }
+  const kwJson = await kwResp.json();
+  const kwProducts: DKProduct[] = kwJson?.Products ?? [];
 
-  if (!resp.ok) {
-    const body = await resp.text();
-    throw new Error(`Digi-Key search error: ${resp.status} ${body}`);
+  let product = await selectBest(kwProducts);
+
+  // Step 2: MPN-specific search endpoint
+  if (!product) {
+    try {
+      const mpnResp = await fetchWithRetry(MPN_SEARCH_URL, {
+        method: "POST",
+        headers: dkHeaders,
+        body: JSON.stringify({
+          ManufacturerProductNumber: mpn,
+          Limit: 10,
+          Filters: { MarketplaceFilter: "ExcludeMarketplace" },
+        }),
+      });
+      if (mpnResp.ok) {
+        const mpnJson = await mpnResp.json();
+        const mpnProducts: DKProduct[] = mpnJson?.Products ?? [];
+        product = selectBest(mpnProducts);
+      }
+    } catch { /* continue to step 3 */ }
   }
 
-  const json = await resp.json();
-  const products: DKProduct[] = json?.Products ?? [];
-  if (products.length === 0) return null;
+  // Step 3: direct product details lookup using "${mpn}-ND" (common DK part number pattern)
+  if (!product) {
+    try {
+      const detailsResp = await fetchWithRetry(
+        `${DETAILS_BASE}/${encodeURIComponent(`${mpn}-ND`)}/productdetails`,
+        { method: "GET", headers: dkHeaders }
+      );
+      if (detailsResp.ok) {
+        const detailsJson = await detailsResp.json();
+        const p: DKProduct | undefined = detailsJson?.Product ?? undefined;
+        if (p) product = p;
+      }
+    } catch { /* not found via -ND pattern */ }
+  }
 
-  // Prefer exact MPN match, fall back to first result
-  const mpnUpper = mpn.toUpperCase();
-  const product =
-    products.find(
-      (p) =>
-        (p.ManufacturerProductNumber ?? p.ManufacturerPartNumber ?? "").toUpperCase() === mpnUpper
-    ) ?? products[0];
+  if (!product) return null;
 
   // DK v4 keyword search nests pricing + DK part number inside ProductVariations
   const variation = product.ProductVariations?.[0];
