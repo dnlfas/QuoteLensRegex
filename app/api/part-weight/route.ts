@@ -1,44 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
-import { generateObject } from "ai";
-import { anthropic } from "@ai-sdk/anthropic";
-import { z } from "zod";
 import { fetchDigiKeyPart, fetchDigiKeyDatasheetUrl } from "@/lib/digikey/client";
 import { fetchNexarPart } from "@/lib/nexar/client";
+import pdfParse from "pdf-parse";
 
-const WeightSchema = z.object({
-  weightGrams: z
-    .number()
-    .nullable()
-    .describe(
-      "Component weight in grams from the datasheet specifications table (look for 'Weight', 'Package Weight', 'Unit Weight'). Return null if not found."
-    ),
-});
-
+/**
+ * Attempt to extract component weight from a datasheet PDF using regex.
+ * Looks for patterns like "Weight: 1.5 g", "Unit Weight 0.5g", "2.3 grams", etc.
+ * Returns weight in kg, or null if not found.
+ */
 async function extractWeightFromDatasheet(datasheetUrl: string): Promise<number | null> {
   const pdfResp = await fetch(datasheetUrl, { signal: AbortSignal.timeout(10_000) });
   if (!pdfResp.ok) return null;
   const pdfBytes = await pdfResp.arrayBuffer();
 
-  const { object } = await generateObject({
-    model: anthropic("claude-haiku-4-5-20251001"),
-    schema: WeightSchema,
-    messages: [
-      {
-        role: "user",
-        content: [
-          { type: "file", data: new Uint8Array(pdfBytes), mimeType: "application/pdf" },
-          {
-            type: "text",
-            text: "Find the component weight in grams from the specifications table. Return null if not found.",
-          },
-        ],
-      },
-    ],
-    maxTokens: 128,
-  });
+  let text: string;
+  try {
+    const parsed = await pdfParse(Buffer.from(pdfBytes));
+    text = parsed.text;
+  } catch {
+    return null;
+  }
 
-  if (object.weightGrams != null && object.weightGrams > 0) {
-    return object.weightGrams / 1000; // convert to kg
+  // Match patterns like "Weight: 1.5 g", "Unit Weight 0.50 g", "weight=2.3g", "1500 mg", etc.
+  const patterns = [
+    /(?:unit\s+)?weight[:\s=]+([0-9]+(?:\.[0-9]+)?)\s*(kg|g|mg|lb|oz)/i,
+    /([0-9]+(?:\.[0-9]+)?)\s*(kg|g|mg)\s+(?:typical\s+)?weight/i,
+  ];
+
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (!m) continue;
+    const value = parseFloat(m[1]);
+    const unit = m[2].toLowerCase();
+    if (isNaN(value) || value <= 0) continue;
+    if (unit === "kg") return value;
+    if (unit === "g")  return value / 1000;
+    if (unit === "mg") return value / 1_000_000;
+    if (unit === "lb") return value * 0.453592;
+    if (unit === "oz") return value * 0.0283495;
   }
   return null;
 }
@@ -61,17 +60,13 @@ export async function POST(req: NextRequest) {
       console.log(`[part-weight] DK for ${mpn}: weightKg=${data?.weightKg ?? null} datasheet=${data?.datasheetUrl ?? "null"}`);
       datasheetUrl = data?.datasheetUrl;
 
-      // Keyword search may return PrimaryDatasheet: null for some parts (e.g. Siemens PLCs).
-      // Fall back to product details endpoint using the DigiKey part number.
       if (!datasheetUrl && data?.digiKeyPartNumber) {
-        console.log(`[part-weight] DK keyword had no datasheet, trying product details for ${data.digiKeyPartNumber}`);
         try {
           datasheetUrl = await fetchDigiKeyDatasheetUrl(data.digiKeyPartNumber, dkId, dkSecret);
         } catch (err) {
           console.warn("[part-weight] DK product details failed:", err);
         }
       }
-      console.log(`[part-weight] DK final datasheet URL for ${mpn}:`, datasheetUrl ?? "none");
 
       if (data?.weightKg != null) {
         return NextResponse.json({ weightKg: data.weightKg, datasheetUrl, source: "digikey-params" });
@@ -81,7 +76,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 2. Try extracting weight from the datasheet PDF via Claude
+  // 2. Try extracting weight from the datasheet PDF via regex
   if (datasheetUrl) {
     try {
       const weightKg = await extractWeightFromDatasheet(datasheetUrl);

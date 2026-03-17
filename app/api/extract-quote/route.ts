@@ -55,7 +55,7 @@ function cellText(cell: ExcelJS.Cell): string {
 }
 
 function parseNum(s: string): number | undefined {
-  const n = parseFloat(s.replace(/[,$€£¥\s]/g, ""));
+  const n = parseFloat(s.replace(/[,$€£¥\s]/g, "").replace(/[a-z]+$/i, ""));
   return isNaN(n) ? undefined : n;
 }
 
@@ -66,10 +66,13 @@ const SKIP_WORDS = new Set([
 ]);
 
 function looksLikeMpn(s: string): boolean {
-  if (!s || s.length < 2 || s.length > 50) return false;
+  if (!s || s.length < 3 || s.length > 50) return false;
   if (SKIP_WORDS.has(s.toLowerCase())) return false;
   if (/^[\d.,\s$€£¥%+-]+$/.test(s)) return false;
   if (!/[A-Za-z]/.test(s)) return false;
+  // Real MPNs always contain at least one digit (e.g. TMP47P202VM, LM358N)
+  // This rejects generic words: MFG, BTS, Kind, Noa, PCS, etc.
+  if (!/[0-9]/.test(s)) return false;
   return true;
 }
 
@@ -207,7 +210,11 @@ function extractFromText(text: string): ExtractionResult {
     if (colMap.mpn != null) { headerIdx = i; break; }
   }
 
-  if (headerIdx >= 0 && colMap.mpn != null) {
+  // Only use Strategy 1 if the table has a price column — otherwise it's likely
+  // the original RFQ (quoted in a reply) which has no prices, not a supplier quote.
+  const strategy1Valid = headerIdx >= 0 && colMap.mpn != null && colMap.unitPrice != null;
+
+  if (strategy1Valid) {
     for (let i = headerIdx + 1; i < lines.length; i++) {
       const cells = lines[i].split(delimiter).map((s) => s.trim());
       const mpn = cells[colMap.mpn!];
@@ -228,23 +235,62 @@ function extractFromText(text: string): ExtractionResult {
       items.push(item);
     }
   } else {
-    // Strategy 2: line-by-line scan for MPN + price pairs
-    const itemLine = /\b([A-Z][A-Z0-9\-_/]{2,29})\b.*?(\d{1,6}(?:\.\d{1,4})?)/gi;
+    // Strategy 2: line-by-line scan for MPN + price pairs.
+    // Require a price with a currency symbol OR a decimal (e.g. $2.80 or 2.8000)
+    // to avoid capturing qty-only numbers like "20 PCS".
+    const SALUTATION = /^(from|to|cc|subject|date|dear|regards|thank|sincerely|best|hello|hi|kind|cheers|br,)\b/i;
+    const PRICE_RE = /[$€£¥]\s*\d{1,6}(?:\.\d{1,4})?|\d{1,6}(?:\.\d{1,4})?\s*(?:usd|eur|cny|gbp|jpy|hkd|rmb|yuan)\b|(?<!\d)\d{1,6}\.\d{1,4}(?!\d)/i;
+    const MPN_RE = /\b([A-Z][A-Z0-9\-_/]{2,29})\b/g;
+    const QTY_RE = /\b(\d{1,6})\s*(?:pcs?|pieces?|units?|ea)\b/i;
+
     for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || SALUTATION.test(trimmed)) continue;
+
+      // Must have a parseable price on this line
+      const priceM = PRICE_RE.exec(trimmed);
+      if (!priceM) continue;
+      const price = parseNum(priceM[0]);
+      if (!price || price <= 0 || price > 100_000) continue;
+
+      // Find first MPN token on the line
+      MPN_RE.lastIndex = 0;
+      let mpn: string | undefined;
       let m: RegExpExecArray | null;
-      itemLine.lastIndex = 0;
-      while ((m = itemLine.exec(line)) !== null) {
-        const mpn = m[1];
-        const price = parseNum(m[2]);
-        if (!looksLikeMpn(mpn)) continue;
-        if (!price || price <= 0 || price > 1_000_000) continue;
-        items.push({ mpn, unitPrice: price, currency: "USD", condition: "New" });
-        break;
+      while ((m = MPN_RE.exec(trimmed)) !== null) {
+        if (looksLikeMpn(m[1])) { mpn = m[1]; break; }
       }
+      if (!mpn) continue;
+
+      const qtyM = QTY_RE.exec(trimmed);
+      const qty = qtyM ? parseInt(qtyM[1]) : undefined;
+
+      const currSuffix = priceM[0].match(/(?:usd|eur|cny|gbp|jpy|hkd|rmb|yuan)$/i)?.[0]?.toUpperCase();
+      const currency = currSuffix === "RMB" || currSuffix === "YUAN" ? "CNY" : (currSuffix ?? "USD");
+
+      items.push({ mpn, qty, unitPrice: price, currency, condition: "New" });
     }
   }
 
   return { supplierName, supplierCountry, items };
+}
+
+// ── HTML → plain text ────────────────────────────────────────────────────────
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, "\n")
+    .replace(/<td[^>]*>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(parseInt(n)));
 }
 
 // ── Route handler ─────────────────────────────────────────────────────────────
@@ -293,7 +339,7 @@ export async function POST(req: NextRequest) {
       const parts: string[] = [];
       if (msg.senderName) parts.push(`From: ${msg.senderName}`);
       if (msg.subject) parts.push(`Subject: ${msg.subject}`);
-      if (msg.body) parts.push(msg.body);
+      if (msg.body) parts.push(/<[a-z]/i.test(msg.body) ? htmlToText(msg.body) : msg.body);
       const result = extractFromText(parts.join("\n\n"));
       return NextResponse.json({ ...result, supplierName: normalizeSupplierName(result.supplierName) });
     }
@@ -325,7 +371,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ...result, supplierName: normalizeSupplierName(result.supplierName ?? senderName) });
       }
 
-      const body = parsed.text ?? parsed.html ?? "";
+      const body = parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "");
       const result = extractFromText(header + "\n\n" + body);
       return NextResponse.json({ ...result, supplierName: normalizeSupplierName(result.supplierName ?? senderName) });
     }

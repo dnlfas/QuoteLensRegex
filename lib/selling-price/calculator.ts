@@ -14,6 +14,7 @@ export interface SuggestedPriceResult {
   selectedPriceUsd: number;    // 2nd lowest price (or lowest if only 1)
   weightKg: number;
   qty: number;
+  webCapped: boolean;          // true when web price overrode the 2nd-lowest supplier
   // step-by-step sums
   filteredBaseUsd: number;     // = selectedPriceUsd (alias kept for compat)
   totalShippingUsd: number;    // weightKg × qty × 11.20 + 50
@@ -27,28 +28,40 @@ export interface SuggestedPriceResult {
 /**
  * Calculate suggested net selling price per unit (ILS excl. VAT) for an MPN.
  *
- * Digi-Key is treated as another supplier — if dkUnitPriceUsd is provided
- * it is included in the price pool before outlier filtering, not used as a cap.
- *
- * @param unitPricesUsd   Unit prices from supplier quotes in USD
- * @param weightKg        Unit weight for logistics calculation
- * @param qty             Order quantity — spreads fixed handling across all units
- * @param dkUnitPriceUsd  Digi-Key price to include in the pool (optional)
+ * @param unitPricesUsd    Unit prices from supplier quotes in USD
+ * @param weightKg         Unit weight for logistics calculation
+ * @param qty              Order quantity — spreads fixed handling across all units
+ * @param dkUnitPriceUsd   Digi-Key price to include in the pool (optional)
+ * @param webUnitPriceUsd  Web search median price (optional)
+ * @param webPriceCount    Number of sources behind the web median — if >2, used as a cap
  */
 export function calculateSuggestedPrice(
   unitPricesUsd: number[],
   weightKg: number,
   qty: number,
-  dkUnitPriceUsd?: number
+  dkUnitPriceUsd?: number,
+  webUnitPriceUsd?: number,
+  webPriceCount?: number
 ): SuggestedPriceResult | null {
   // Merge DK into the pool as a regular supplier
-  const all = [...unitPricesUsd, ...(dkUnitPriceUsd != null ? [dkUnitPriceUsd] : [])];
+  const all = [
+    ...unitPricesUsd,
+    ...(dkUnitPriceUsd != null ? [dkUnitPriceUsd] : []),
+  ];
   const prices = all.filter((p) => p > 0);
   if (prices.length === 0) return null;
 
   // Step 1: pick 2nd lowest price as base (1st lowest if only one quote)
   const sorted = [...prices].sort((a, b) => a - b);
-  const selectedPriceUsd = sorted.length >= 2 ? sorted[1] : sorted[0];
+  let selectedPriceUsd = sorted.length >= 2 ? sorted[1] : sorted[0];
+
+  // Web cap: if web price has >2 sources and is lower than the selected base, use it
+  const webCapped =
+    webUnitPriceUsd != null &&
+    (webPriceCount ?? 0) > 2 &&
+    webUnitPriceUsd < selectedPriceUsd;
+  if (webCapped) selectedPriceUsd = webUnitPriceUsd!;
+
   const filteredBaseUsd = selectedPriceUsd;
 
   // Step 2: logistics — chargeable weight is for the full order, then per-unit
@@ -68,6 +81,7 @@ export function calculateSuggestedPrice(
     selectedPriceUsd,
     weightKg,
     qty,
+    webCapped,
     filteredBaseUsd,
     totalShippingUsd,
     logisticsUsd,

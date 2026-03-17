@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useDigiKey } from "@/hooks/useDigiKey";
+import { useWebSearch } from "@/hooks/useWebSearch";
 import { calculateSuggestedPrice, type SuggestedPriceResult } from "@/lib/selling-price/calculator";
 import type { Quote } from "@/types";
 
@@ -41,7 +42,9 @@ function BreakdownModal({
     {
       label: "Base price",
       value: `$${fmt(result.selectedPriceUsd)} / unit`,
-      detail: n >= 2 ? `2nd lowest price` : `lowest (only) price`,
+      detail: result.webCapped
+        ? `Web avg price (capped — lower than 2nd lowest supplier)`
+        : n >= 2 ? `2nd lowest price` : `lowest (only) price`,
     },
     {
       label: "Shipping",
@@ -141,9 +144,9 @@ export function SuggestedPriceCell({
 }: SuggestedPriceCellProps) {
   const [open, setOpen] = useState(false);
 
-  // useDigiKey has a module-level cache; this call won't duplicate the API
-  // request already made by MarketIntelCell for the same mpn+qty+mfg.
+  // Module-level caches mean these calls won't duplicate requests already made by MarketIntelCell.
   const { data: dkData } = useDigiKey(enabled ? mpn : undefined, qty, mfg);
+  const { data: wsData } = useWebSearch(enabled ? mpn : undefined, enabled);
 
   const unitPrices = allQuotes.map((q) => q.unitPriceUsd).filter((p) => p > 0);
 
@@ -156,7 +159,9 @@ export function SuggestedPriceCell({
   const effectiveWeight = weightKg ?? (0.5 / qty); // 0.5 kg default is total order weight
   const weightEstimated = weightKg == null;
   const dkRef = dkData?.bestPriceAtQty ?? dkData?.unitPrice;
-  const result = calculateSuggestedPrice(unitPrices, effectiveWeight, qty, dkRef);
+  const webRef = wsData?.price;
+  const webCount = wsData?.count;
+  const result = calculateSuggestedPrice(unitPrices, effectiveWeight, qty, dkRef, webRef, webCount);
 
   if (!result) {
     return (

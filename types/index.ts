@@ -159,6 +159,7 @@ export interface MouserPartData {
 export interface MarketPrice {
   unitPrice: number;
   source: string; // e.g. "Digi-Key", "Digi-Key International", "Arrow", "TrustedParts"
+  url?: string;   // optional hyperlink (e.g. web search URL)
 }
 
 /** Persisted market price record stored in IndexedDB */

@@ -45,6 +45,20 @@ export class QuoteLensDB extends Dexie {
     this.version(7).stores({}).upgrade(async (tx) => {
       await tx.table("marketPrices").clear();
     });
+    // v8: fix quotes saved with qty=1 when the required part has a higher qty.
+    // Recalculates landedCost using shippingCost / requiredPart.qty.
+    this.version(8).stores({}).upgrade(async (tx) => {
+      const parts = await tx.table("requiredParts").toArray();
+      const partMap = new Map(parts.map((p: RequiredPart) => [p.id, p]));
+      await tx.table("quotes").toCollection().modify(function (q: Quote) {
+        if (q.qty !== 1) return;
+        const part = partMap.get(q.partId);
+        if (!part || part.qty <= 1) return;
+        const shippingPerUnit = (q.shippingCost ?? 0) / part.qty;
+        this.qty = part.qty;
+        this.landedCost = q.unitPriceUsd + shippingPerUnit;
+      });
+    });
   }
 }
 

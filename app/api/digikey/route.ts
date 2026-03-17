@@ -1,7 +1,34 @@
-// QuoteLensRegex — DigiKey market pricing not available (no API key required).
-// Returns notFound so the UI gracefully shows no market price.
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { fetchDigiKeyPart } from "@/lib/digikey/client";
 
-export async function POST() {
-  return NextResponse.json({ notFound: true });
+export async function POST(req: NextRequest) {
+  const { mpn, qty, mfg } = await req.json();
+
+  if (!mpn || typeof mpn !== "string") {
+    return NextResponse.json({ error: "MPN required" }, { status: 400 });
+  }
+
+  const clientId = process.env.DIGIKEY_CLIENT_ID;
+  const clientSecret = process.env.DIGIKEY_CLIENT_SECRET;
+
+  if (!clientId || !clientSecret) {
+    return NextResponse.json({ notFound: true });
+  }
+
+  try {
+    const data = await fetchDigiKeyPart(
+      mpn,
+      clientId,
+      clientSecret,
+      typeof qty === "number" ? qty : 1,
+      typeof mfg === "string" ? mfg : undefined
+    );
+    if (!data) {
+      return NextResponse.json({ notFound: true });
+    }
+    return NextResponse.json(data);
+  } catch (err) {
+    console.error("[digikey]", err);
+    return NextResponse.json({ error: String(err) }, { status: 500 });
+  }
 }

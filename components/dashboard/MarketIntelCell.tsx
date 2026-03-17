@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useNexar } from "@/hooks/useNexar";
 import { useDigiKey } from "@/hooks/useDigiKey";
 import { useMouser } from "@/hooks/useMouser";
+import { useWebSearch } from "@/hooks/useWebSearch";
 import { Spinner } from "@/components/ui/Spinner";
 import { formatUsd, formatNumber } from "@/lib/utils/format";
 import { useT } from "@/hooks/useT";
@@ -24,6 +25,8 @@ export function MarketIntelCell({ mpn, qty, enabled, mfg }: MarketIntelCellProps
   const { data: dkData, loading: dkLoading, error: dkError } = useDigiKey(active ? mpn : undefined, qty, mfg);
   const { data: msData, loading: msLoading, error: msError } = useMouser(active ? mpn : undefined, qty);
 
+  const { data: wsData, loading: wsLoading } = useWebSearch(active ? mpn : undefined, active, mfg);
+
   if (!active) {
     return (
       <div
@@ -35,8 +38,8 @@ export function MarketIntelCell({ mpn, qty, enabled, mfg }: MarketIntelCellProps
     );
   }
 
-  const loading = tpLoading || dkLoading || msLoading;
-  if (loading && !tpData && !dkData && !msData) {
+  const loading = tpLoading || dkLoading || msLoading || wsLoading;
+  if (loading && !tpData && !dkData && !msData && !wsData) {
     return (
       <div className="rounded-lg border border-gray-200 p-3 flex items-center justify-center">
         <Spinner size="sm" />
@@ -44,7 +47,7 @@ export function MarketIntelCell({ mpn, qty, enabled, mfg }: MarketIntelCellProps
     );
   }
 
-  const hasNoData = !tpData && !dkData && !msData && !tpError && !dkError && !msError;
+  const hasNoData = !tpData && !dkData && !msData && !wsData && !wsLoading && !tpError && !dkError && !msError;
   if (hasNoData) {
     return (
       <div className="rounded-lg border border-gray-200 p-3 text-xs text-gray-400 text-center">
@@ -218,6 +221,66 @@ export function MarketIntelCell({ mpn, qty, enabled, mfg }: MarketIntelCellProps
         <div className={`flex items-center gap-1.5 text-xs text-gray-400 ${tpData || dkData ? "border-t border-purple-200 pt-2" : ""}`}>
           <Spinner size="sm" />
           {t.marketIntel.mouserLoading}
+        </div>
+      ) : null}
+
+      {/* ── LCSC section ── */}
+      {wsLoading ? (
+        <div className={`flex items-center gap-1.5 text-xs text-gray-400 ${tpData || dkData || msData ? "border-t border-purple-200 pt-2" : ""}`}>
+          <Spinner size="sm" />
+          {t.marketIntel.webSearchLoading}
+        </div>
+      ) : wsData ? (
+        <div className={`flex flex-col gap-0.5 ${tpData || dkData || msData ? "border-t border-purple-200 pt-2" : ""}`}>
+          <div className="text-xs font-semibold text-orange-600 mb-0.5">{wsData.source ?? t.marketIntel.webSearch}</div>
+          {wsData.price != null && (
+            <div className="flex items-baseline gap-1">
+              {wsData.searchUrl ? (
+                <a
+                  href={wsData.searchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sm font-bold text-orange-900 hover:underline"
+                >
+                  {formatUsd(wsData.price)}
+                </a>
+              ) : (
+                <span className="text-sm font-bold text-orange-900">{formatUsd(wsData.price)}</span>
+              )}
+              {wsData.count != null && wsData.count > 1 && (
+                <span className="text-xs text-orange-500">avg/{wsData.count}</span>
+              )}
+            </div>
+          )}
+
+          {/* ── Per-source breakdown from DuckDuckGo snippets ── */}
+          {wsData.sources && wsData.sources.length > 0 && (
+            <div className="flex flex-col gap-0.5 mt-0.5">
+              {wsData.sources.map((s) => (
+                <div key={s.url} className="flex items-center gap-1.5 text-xs flex-wrap">
+                  <a
+                    href={s.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-orange-700 hover:underline truncate max-w-[110px]"
+                  >
+                    {s.domain}
+                  </a>
+                  {s.price != null ? (
+                    <span className="font-medium text-orange-900">{formatUsd(s.price)}</span>
+                  ) : null}
+                  {s.inStock === true && (
+                    <span className="text-green-600">
+                      {s.stockQty != null ? `${formatNumber(s.stockQty)} pcs` : "in stock"}
+                    </span>
+                  )}
+                  {s.inStock === false && (
+                    <span className="text-red-400">out of stock</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ) : null}
     </div>

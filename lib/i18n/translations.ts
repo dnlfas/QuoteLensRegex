@@ -120,6 +120,8 @@ const en = {
     mouser: "Mouser",
     mouserLoading: "Mouser…",
     buyOnMouser: "Buy on Mouser ↗",
+    webSearch: "Web Search",
+    webSearchLoading: "Searching web…",
   },
 
   // ── Import ────────────────────────────────────────────────────────────────────
@@ -433,6 +435,8 @@ const he: typeof en = {
     mouser: "Mouser",
     mouserLoading: "Mouser…",
     buyOnMouser: "רכוש ב-Mouser ↗",
+    webSearch: "חיפוש רשת",
+    webSearchLoading: "מחפש ברשת…",
   },
 
   import: {

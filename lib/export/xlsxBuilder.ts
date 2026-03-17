@@ -3,6 +3,7 @@ import type { Quote, RequiredPart, MarketPrice } from "@/types";
 
 const DK_COL = "Digi-Key";   // sentinel supplier name for DigiKey column
 const MS_COL = "Mouser";     // sentinel supplier name for Mouser column
+const WEB_COL = "Web Price"; // sentinel supplier name for web search column
 
 export interface ExportData {
   parts: RequiredPart[];
@@ -11,6 +12,8 @@ export interface ExportData {
   digiKeyPrices?: Record<string, MarketPrice>;
   /** Mouser market prices keyed by MPN (uppercase). */
   mouserPrices?: Record<string, MarketPrice>;
+  /** Web search avg prices keyed by MPN (uppercase). */
+  webPrices?: Record<string, MarketPrice>;
 }
 
 // Distinct dark header colours + matching light sub-header tints (ARGB)
@@ -28,6 +31,7 @@ const SUPPLIER_PALETTE: Array<{ header: string; subHeader: string }> = [
 // Fixed colours for the market sentinel columns
 const DK_PALETTE  = { header: "FF1565C0", subHeader: "FFBBDEFB" }; // blue
 const MS_PALETTE  = { header: "FF2E7D32", subHeader: "FFC8E6C9" }; // green
+const WEB_PALETTE = { header: "FFE65100", subHeader: "FFFFE0B2" }; // orange
 
 const SUB_HEADERS = [
   "Unit Price (USD)",
@@ -62,13 +66,15 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
     )
   ).sort();
 
-  const hasDK = Object.values(data.digiKeyPrices).some((p) => p != null);
-  const hasMS = Object.values(data.mouserPrices).some((p) => p != null);
+  const hasDK  = Object.values(data.digiKeyPrices  ?? {}).some((p) => p != null);
+  const hasMS  = Object.values(data.mouserPrices   ?? {}).some((p) => p != null);
+  const hasWeb = Object.values(data.webPrices      ?? {}).some((p) => p != null);
 
   // Sentinel columns first (only if they have data), then regular suppliers
   const allSuppliers: string[] = [
-    ...(hasDK ? [DK_COL] : []),
-    ...(hasMS ? [MS_COL] : []),
+    ...(hasDK  ? [DK_COL]  : []),
+    ...(hasMS  ? [MS_COL]  : []),
+    ...(hasWeb ? [WEB_COL] : []),
     ...regularSuppliers,
   ];
 
@@ -119,9 +125,10 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
   // Style each merged supplier header
   allSuppliers.forEach((supplier, si) => {
     const palette =
-      supplier === DK_COL ? DK_PALETTE :
-      supplier === MS_COL ? MS_PALETTE :
-      SUPPLIER_PALETTE[(si - (hasDK ? 1 : 0) - (hasMS ? 1 : 0) + 1) % SUPPLIER_PALETTE.length];
+      supplier === DK_COL  ? DK_PALETTE :
+      supplier === MS_COL  ? MS_PALETTE :
+      supplier === WEB_COL ? WEB_PALETTE :
+      SUPPLIER_PALETTE[(si - (hasDK ? 1 : 0) - (hasMS ? 1 : 0) - (hasWeb ? 1 : 0) + 1) % SUPPLIER_PALETTE.length];
     const startCol = STATIC_COLS + 1 + si * COLS_PER_SUPPLIER;
     const cell = ws.getCell(1, startCol);
     cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
@@ -212,6 +219,9 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
       } else if (supplier === MS_COL) {
         const mp = data.mouserPrices?.[part.mpn.toUpperCase()];
         if (mp?.unitPrice) pricesPerSupplier.push({ supplier, price: mp.unitPrice });
+      } else if (supplier === WEB_COL) {
+        const mp = data.webPrices?.[part.mpn.toUpperCase()];
+        if (mp?.unitPrice) pricesPerSupplier.push({ supplier, price: mp.unitPrice });
       } else {
         const q = (bySupplier[supplier] ?? [])[0];
         if (q && q.unitPriceUsd > 0) pricesPerSupplier.push({ supplier, price: q.unitPriceUsd });
@@ -224,6 +234,8 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
 
     for (let subRow = 0; subRow < maxSubRows; subRow++) {
       const rowValues: (string | number | null)[] = [];
+      let webLinkCol = -1;
+      let webLinkUrl: string | null = null;
 
       if (subRow === 0) {
         const orderingFrom = minPrice != null && bestSuppliers.size > 0
@@ -246,6 +258,15 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
           const mp = data.mouserPrices?.[part.mpn.toUpperCase()];
           if (mp && subRow === 0) {
             rowValues.push(mp.unitPrice, "New", "", "", "Mouser");
+          } else {
+            for (let i = 0; i < COLS_PER_SUPPLIER; i++) rowValues.push(null);
+          }
+        } else if (supplier === WEB_COL) {
+          const mp = data.webPrices?.[part.mpn.toUpperCase()];
+          if (mp && subRow === 0) {
+            webLinkCol = STATIC_COLS + 1 + allSuppliers.indexOf(WEB_COL) * COLS_PER_SUPPLIER;
+            webLinkUrl = mp.url ?? null;
+            rowValues.push(mp.unitPrice, "", "", "", "Web avg");
           } else {
             for (let i = 0; i < COLS_PER_SUPPLIER; i++) rowValues.push(null);
           }
@@ -307,6 +328,13 @@ export async function buildExportWorkbook(data: ExportData): Promise<ExcelJS.Wor
           right: thinBorder,
         };
       });
+
+      // Apply hyperlink to web price cell if available
+      if (webLinkCol > 0 && webLinkUrl) {
+        const linkCell = dataRow.getCell(webLinkCol);
+        linkCell.value = { text: typeof linkCell.value === "number" ? `$${(linkCell.value as number).toFixed(4)}` : "Web", hyperlink: webLinkUrl };
+        linkCell.font = { color: { argb: "FF1565C0" }, underline: true, bold: true };
+      }
 
       currentRow++;
     }

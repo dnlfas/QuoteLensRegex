@@ -78,7 +78,9 @@ export function ExtractionPreview({
           ? { requiredPart: directMatch, score: 0, isExact: true }
           : fuzzyMatch(item.mpn);
         const unitPriceUsd = item.unitPrice != null ? toUsd(item.unitPrice, item.currency) : 0;
-        const qty = item.qty ?? 1;
+        // Fall back to required part qty when the quote didn't specify one,
+        // so shipping is divided across the full order rather than per single unit.
+        const qty = item.qty ?? match?.requiredPart?.qty ?? 1;
 
         const freeShipping = isFreeShippingSupplier(editableSupplierName);
         const breakdown = await computeLandedCost({
@@ -153,7 +155,7 @@ export function ExtractionPreview({
     const row = rows[idx];
     const currency = row.extracted.currency;
     const unitPriceUsd = overrideUnitPrice != null ? toUsd(overrideUnitPrice, currency) : 0;
-    const qty = row.extracted.qty ?? 1;
+    const qty = row.extracted.qty ?? row.matchedPart?.qty ?? 1;
     const freeShipping = isFreeShippingSupplier(editableSupplierName);
     const breakdown = await computeLandedCost({
       unitPriceUsd,
@@ -195,7 +197,8 @@ export function ExtractionPreview({
         mfg: row.extracted.mfg ?? "Unknown",
         qty: row.extracted.qty ?? 1,
       };
-      updateRow(idx, { matchedPart: newPart, isExactMatch: true, matchScore: 0 });
+      // Also un-skip so the row counts toward "ready to save"
+      updateRow(idx, { matchedPart: newPart, isExactMatch: true, matchScore: 0, skip: false });
       toast(t.preview.createdPart(newPart.mpn), "success");
     } catch (err) {
       toast(t.preview.createPartFailed(String(err)), "error");
@@ -219,7 +222,7 @@ export function ExtractionPreview({
           supplierName: r.supplierName,
           mpn: r.matchedPart!.mpn,
           originalMpn: r.extracted.mpn,
-          qty: r.extracted.qty ?? 1,
+          qty: r.extracted.qty ?? r.matchedPart!.qty ?? 1,
           unitPrice: r.overrideUnitPrice ?? r.extracted.unitPrice,
           currency: r.extracted.currency,
           unitPriceUsd: r.unitPriceUsd,
@@ -227,7 +230,7 @@ export function ExtractionPreview({
           dateCode: r.overrideDateCode,
           leadTime: r.overrideLeadTime,
           comments: r.overrideComments,
-          shippingCost: r.shippingPerUnit * (r.extracted.qty ?? 1),
+          shippingCost: r.shippingPerUnit * (r.extracted.qty ?? r.matchedPart!.qty ?? 1),
           landedCost: r.landedCost,
           supplierCountry: result.supplierCountry,
           createdAt: Date.now(),

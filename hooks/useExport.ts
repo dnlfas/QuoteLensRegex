@@ -5,6 +5,7 @@ import { db, getSetting, getPersistedMarketPrice } from "@/lib/db/database";
 import { buildExportWorkbook, downloadWorkbook } from "@/lib/export/xlsxBuilder";
 import { getCachedDigiKeyData } from "@/hooks/useDigiKey";
 import { getCachedMouserData } from "@/hooks/useMouser";
+import { getCachedWebSearchData } from "@/hooks/useWebSearch";
 import type { MarketPrice, RequiredPart } from "@/types";
 
 async function resolveDigiKeyPrices(parts: RequiredPart[]): Promise<Record<string, MarketPrice>> {
@@ -45,6 +46,24 @@ async function resolveMouserPrices(parts: RequiredPart[]): Promise<Record<string
   return result;
 }
 
+async function resolveWebPrices(parts: RequiredPart[]): Promise<Record<string, MarketPrice>> {
+  const result: Record<string, MarketPrice> = {};
+  for (const part of parts) {
+    const mpnKey = part.mpn.toUpperCase();
+    const cached = getCachedWebSearchData(part.mpn);
+    if (cached?.price != null) {
+      result[mpnKey] = { unitPrice: cached.price, source: "Web", url: cached.searchUrl };
+      continue;
+    }
+    // Fall back to Dexie
+    const persisted = await getPersistedMarketPrice(part.mpn, "Web Search");
+    if (persisted) {
+      result[mpnKey] = { unitPrice: persisted.unitPrice, source: "Web" };
+    }
+  }
+  return result;
+}
+
 export function useExport() {
   const [exporting, setExporting] = useState(false);
 
@@ -61,11 +80,12 @@ export function useExport() {
           .sortBy("landedCost");
       }
 
-      const [digiKeyPrices, mouserPrices] = await Promise.all([
+      const [digiKeyPrices, mouserPrices, webPrices] = await Promise.all([
         resolveDigiKeyPrices(parts),
         resolveMouserPrices(parts),
+        resolveWebPrices(parts),
       ]);
-      const wb = await buildExportWorkbook({ parts, quotesByPartId, digiKeyPrices, mouserPrices });
+      const wb = await buildExportWorkbook({ parts, quotesByPartId, digiKeyPrices, mouserPrices, webPrices });
       const timestamp = new Date().toISOString().slice(0, 10);
       const customer = await getSetting("customerName");
       const prefix = customer?.trim() || "QuoteLens";
@@ -91,11 +111,12 @@ export function useExport() {
           .sortBy("landedCost");
       }
 
-      const [digiKeyPrices, mouserPrices] = await Promise.all([
+      const [digiKeyPrices, mouserPrices, webPrices] = await Promise.all([
         resolveDigiKeyPrices(parts),
         resolveMouserPrices(parts),
+        resolveWebPrices(parts),
       ]);
-      const wb = await buildExportWorkbook({ parts, quotesByPartId, digiKeyPrices, mouserPrices });
+      const wb = await buildExportWorkbook({ parts, quotesByPartId, digiKeyPrices, mouserPrices, webPrices });
       const timestamp = new Date().toISOString().slice(0, 10);
       const customer = await getSetting("customerName");
       const prefix = customer?.trim() || "QuoteLens";
